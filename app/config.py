@@ -8,6 +8,22 @@ from typing import Literal
 RunMode = Literal["seo", "search", "rsya", "all"]
 
 
+def _load_dotenv(path: str = ".env") -> None:
+    """Minimal .env loader to avoid external dependency."""
+    env_path = Path(path)
+    if not env_path.exists():
+        return
+    for line in env_path.read_text(encoding="utf-8").splitlines():
+        raw = line.strip()
+        if not raw or raw.startswith("#") or "=" not in raw:
+            continue
+        key, value = raw.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip())
+
+
+_load_dotenv()
+
+
 @dataclass(slots=True)
 class Settings:
     yandex_access_token: str = field(default_factory=lambda: os.getenv("YANDEX_ACCESS_TOKEN", ""))
@@ -16,6 +32,8 @@ class Settings:
     wordstat_endpoint: str = field(default_factory=lambda: os.getenv("WORDSTAT_ENDPOINT", "keywordsresearch"))
     wordstat_timeout_seconds: int = field(default_factory=lambda: int(os.getenv("WORDSTAT_TIMEOUT_SECONDS", "30")))
     wordstat_use_mock: bool = field(default_factory=lambda: os.getenv("WORDSTAT_USE_MOCK", "false").lower() == "true")
+    wordstat_api_style: str = field(default_factory=lambda: os.getenv("WORDSTAT_API_STYLE", "jsonrpc"))
+    wordstat_strict_mode: bool = field(default_factory=lambda: os.getenv("WORDSTAT_STRICT_MODE", "false").lower() == "true")
     default_output_dir: str = field(default_factory=lambda: os.getenv("DEFAULT_OUTPUT_DIR", "data/export"))
 
     @property

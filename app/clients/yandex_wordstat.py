@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import asdict
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from app.config import RuntimeConfig, Settings
@@ -29,7 +29,7 @@ class YandexWordstatClient:
             "Authorization": f"Bearer {self.settings.yandex_access_token}",
             "Client-Login": self.settings.yandex_login,
             "Accept-Language": "ru",
-            "Content-Type": "application/json",
+            "Content-Type": "application/json; charset=utf-8",
         }
         try:
             request = Request(
@@ -40,17 +40,40 @@ class YandexWordstatClient:
             )
             with urlopen(request, timeout=self.settings.wordstat_timeout_seconds) as response:
                 body = response.read().decode("utf-8")
+                status = getattr(response, "status", 200)
                 raw = json.loads(body)
+
+            logger.info("Wordstat API status=%s endpoint=%s", status, self.url)
             rows = self._parse_response(raw, runtime)
             if not rows:
-                logger.warning("API response parsed but no rows found. Switching to mock fallback.")
+                logger.warning("API response parsed but no rows found. Response keys: %s", list(raw.keys()))
+                if self.settings.wordstat_strict_mode:
+                    return []
+                logger.warning("Switching to mock fallback (strict mode disabled).")
                 return self._mock_queries(runtime)
             return rows
+        except HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="ignore")
+            logger.error("Wordstat API HTTPError status=%s body=%s", exc.code, body[:1000])
+            if self.settings.wordstat_strict_mode:
+                return []
+            return self._mock_queries(runtime)
         except (URLError, TimeoutError, ValueError, OSError) as exc:
             logger.exception("Wordstat API call failed, fallback to mock data: %s", exc)
+            if self.settings.wordstat_strict_mode:
+                return []
             return self._mock_queries(runtime)
 
     def _build_payload(self, runtime: RuntimeConfig) -> dict:
+        if self.settings.wordstat_api_style == "jsonrpc":
+            return {
+                "method": "get",
+                "params": {
+                    "Phrases": runtime.seed_phrases,
+                    "GeoID": runtime.region_ids,
+                    "Page": {"Limit": runtime.phrase_limit, "Offset": 0},
+                },
+            }
         return {
             "queries": runtime.seed_phrases,
             "regions": runtime.region_ids,
@@ -61,28 +84,72 @@ class YandexWordstatClient:
 
     def _parse_response(self, raw: dict, runtime: RuntimeConfig) -> list[QueryRecord]:
         rows: list[QueryRecord] = []
-        items = raw.get("result") or raw.get("results") or []
-        for item in items:
-            seed = item.get("seed") or item.get("query") or ""
-            for block_name in ("top_queries", "related_queries"):
-                for query in item.get(block_name, []):
-                    phrase = query.get("text") or ""
-                    if not phrase:
-                        continue
-                    rows.append(
-                        QueryRecord(
-                            seed_phrase=seed,
-                            source_phrase=phrase,
-                            normalized_phrase=phrase,
-                            impressions=int(query.get("impressions", 0) or 0),
-                            query_type="top" if block_name == "top_queries" else "related",
-                            region_id=(runtime.region_ids[0] if runtime.region_ids else None),
-                            region_name=(runtime.region_names[0] if runtime.region_names else None),
-                            device=runtime.device,
-                            source="yandex_wordstat_api",
-                            dynamics=query.get("dynamics", {}),
+
+        # Generic format (custom/gateway)
+        generic_items = raw.get("result") or raw.get("results") or []
+        if isinstance(generic_items, list):
+            for item in generic_items:
+                seed = item.get("seed") or item.get("query") or ""
+                for block_name in ("top_queries", "related_queries"):
+                    for query in item.get(block_name, []):
+                        phrase = query.get("text") or ""
+                        if not phrase:
+                            continue
+                        rows.append(
+                            QueryRecord(
+                                seed_phrase=seed,
+                                source_phrase=phrase,
+                                normalized_phrase=phrase,
+                                impressions=int(query.get("impressions", 0) or 0),
+                                query_type="top" if block_name == "top_queries" else "related",
+                                region_id=(runtime.region_ids[0] if runtime.region_ids else None),
+                                region_name=(runtime.region_names[0] if runtime.region_names else None),
+                                device=runtime.device,
+                                source="yandex_wordstat_api",
+                                dynamics=query.get("dynamics", {}),
+                            )
                         )
+
+        # Yandex Direct JSON-RPC like format
+        result_obj = raw.get("result") if isinstance(raw.get("result"), dict) else {}
+        phrase_mass = result_obj.get("PhraseMass", []) if isinstance(result_obj, dict) else []
+        for item in phrase_mass:
+            seed = item.get("Phrase") or ""
+            for query in item.get("SearchedWith", []):
+                phrase = query.get("Phrase") or ""
+                if not phrase:
+                    continue
+                rows.append(
+                    QueryRecord(
+                        seed_phrase=seed,
+                        source_phrase=phrase,
+                        normalized_phrase=phrase,
+                        impressions=int(query.get("Shows", 0) or 0),
+                        query_type="related",
+                        region_id=(runtime.region_ids[0] if runtime.region_ids else None),
+                        region_name=(runtime.region_names[0] if runtime.region_names else None),
+                        device=runtime.device,
+                        source="yandex_direct_api",
                     )
+                )
+            for query in item.get("SearchedAlso", []):
+                phrase = query.get("Phrase") or ""
+                if not phrase:
+                    continue
+                rows.append(
+                    QueryRecord(
+                        seed_phrase=seed,
+                        source_phrase=phrase,
+                        normalized_phrase=phrase,
+                        impressions=int(query.get("Shows", 0) or 0),
+                        query_type="top",
+                        region_id=(runtime.region_ids[0] if runtime.region_ids else None),
+                        region_name=(runtime.region_names[0] if runtime.region_names else None),
+                        device=runtime.device,
+                        source="yandex_direct_api",
+                    )
+                )
+
         return rows
 
     def _mock_queries(self, runtime: RuntimeConfig) -> list[QueryRecord]:

@@ -53,6 +53,8 @@ cp .env.example .env
 
 Если токен не заполнен, включится mock fallback.
 
+> Приложение автоматически читает `.env` при старте.
+
 ## 4) CLI параметры
 
 ```bash
@@ -119,4 +121,24 @@ python -m app.cli \
 ```bash
 pytest
 ```
+
+
+
+## 9) Диагностика real API
+
+Если в терминале есть предупреждение `API response parsed but no rows found`:
+
+1. Установите строгий режим, чтобы не падать обратно в mock:
+
+```bash
+export WORDSTAT_STRICT_MODE=true
+```
+
+2. Убедитесь, что используется JSON-RPC стиль payload (по умолчанию):
+
+```bash
+export WORDSTAT_API_STYLE=jsonrpc
+```
+
+3. Запустите снова CLI и проверьте логи статуса/ключей ответа.
 
