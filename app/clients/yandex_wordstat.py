@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime
 from dataclasses import asdict
+from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -47,6 +49,8 @@ class YandexWordstatClient:
             rows = self._parse_response(raw, runtime)
             if not rows:
                 logger.warning("API response parsed but no rows found. Response keys: %s", list(raw.keys()))
+                if isinstance(raw, dict) and "error" in raw:
+                    self._dump_error_payload(raw, "wordstat_api_error")
                 if self.settings.wordstat_strict_mode:
                     return []
                 logger.warning("Switching to mock fallback (strict mode disabled).")
@@ -55,11 +59,17 @@ class YandexWordstatClient:
         except HTTPError as exc:
             body = exc.read().decode("utf-8", errors="ignore")
             logger.error("Wordstat API HTTPError status=%s body=%s", exc.code, body[:1000])
+            try:
+                parsed = json.loads(body)
+            except ValueError:
+                parsed = {"http_status": exc.code, "body": body[:5000]}
+            self._dump_error_payload(parsed, "wordstat_http_error")
             if self.settings.wordstat_strict_mode:
                 return []
             return self._mock_queries(runtime)
         except (URLError, TimeoutError, ValueError, OSError) as exc:
             logger.exception("Wordstat API call failed, fallback to mock data: %s", exc)
+            self._dump_error_payload({"network_error": str(exc)}, "wordstat_network_error")
             if self.settings.wordstat_strict_mode:
                 return []
             return self._mock_queries(runtime)
@@ -183,3 +193,11 @@ class YandexWordstatClient:
     @staticmethod
     def serialize_raw(rows: list[QueryRecord]) -> list[dict]:
         return [asdict(row) for row in rows]
+
+    def _dump_error_payload(self, payload: dict, prefix: str) -> Path:
+        self.settings.raw_dir.mkdir(parents=True, exist_ok=True)
+        ts = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+        path = self.settings.raw_dir / f"{prefix}_{ts}.json"
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        logger.warning("Saved API error payload to %s", path)
+        return path

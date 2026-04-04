@@ -142,3 +142,4 @@ export WORDSTAT_API_STYLE=jsonrpc
 
 3. Запустите снова CLI и проверьте логи статуса/ключей ответа.
 
+4. Если API вернул `error`, подробный JSON ошибки автоматически сохраняется в `data/raw/wordstat_api_error_*.json` (или `wordstat_http_error_*.json` для HTTP ошибок).
